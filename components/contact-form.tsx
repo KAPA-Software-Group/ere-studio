@@ -1,6 +1,16 @@
 "use client"
 
-import { useMemo, useState, type FormEvent } from "react"
+import { useState, type FormEvent } from "react"
+
+const basinEndpoint = "https://usebasin.com/f/1790569a5d21"
+const attachmentField = "attachments[]"
+
+const statusMessages = {
+  idle: "Typical response window: two business days.",
+  sending: "Sending your inquiry…",
+  sent: "Thank you. Your inquiry was submitted. We typically reply within two business days.",
+  error: "We couldn’t submit your inquiry. Please try again.",
+}
 
 type FieldName =
   | "name"
@@ -74,29 +84,20 @@ export function ContactForm() {
   const [values, setValues] = useState(initialValues)
   const [files, setFiles] = useState<string[]>([])
   const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({})
-  const [status, setStatus] = useState<"idle" | "sending" | "ready">("idle")
-
-  const body = useMemo(() => {
-    const lines = [
-      `Name: ${values.name}`,
-      `Email: ${values.email}`,
-      `Phone number: ${values.phone}`,
-      `Project location: ${values.location}`,
-      "",
-      `Inspiration files: ${files.length ? files.join(", ") : "none attached"}`,
-    ]
-    return lines.join("\n")
-  }, [values, files])
+  const [status, setStatus] = useState<keyof typeof statusMessages>("idle")
+  const sending = status === "sending"
 
   const update = (name: FieldName, value: string) => {
     setValues((current) => ({ ...current, [name]: value }))
+    setStatus("idle")
     if (errors[name]) {
       setErrors((current) => ({ ...current, [name]: undefined }))
     }
   }
 
-  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (sending) return
 
     const nextErrors = validate(values)
     setErrors(nextErrors)
@@ -106,17 +107,42 @@ export function ContactForm() {
       return
     }
 
+    const form = event.currentTarget
+    const formData = new FormData(form)
+    if (files.length === 0) formData.delete(attachmentField)
+
     setStatus("sending")
-    const subject = encodeURIComponent(`Project inquiry from ${values.name}`)
-    const encodedBody = encodeURIComponent(body)
-    window.setTimeout(() => {
-      setStatus("ready")
-      window.location.href = `mailto:inquiries@erestudio.com?subject=${subject}&body=${encodedBody}`
-    }, 250)
+    try {
+      const response = await fetch(basinEndpoint, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: formData,
+      })
+
+      if (!response.ok) {
+        setStatus("error")
+        return
+      }
+
+      form.reset()
+      setValues(initialValues)
+      setFiles([])
+      setStatus("sent")
+    } catch {
+      setStatus("error")
+    }
   }
 
   return (
-    <form className="contact-form" onSubmit={onSubmit} noValidate>
+    <form
+      className="contact-form"
+      action={basinEndpoint}
+      method="post"
+      encType="multipart/form-data"
+      acceptCharset="UTF-8"
+      onSubmit={onSubmit}
+      noValidate
+    >
       {fields.map((field) => (
         <label
           key={field.name}
@@ -131,6 +157,7 @@ export function ContactForm() {
             aria-invalid={Boolean(errors[field.name])}
             aria-describedby={`${field.name}-helper ${field.name}-error`}
             required={field.required}
+            disabled={sending}
             onChange={(event) => update(field.name, event.target.value)}
           />
 
@@ -145,13 +172,15 @@ export function ContactForm() {
         <span>Inspiration upload</span>
         <input
           type="file"
-          name="inspiration"
+          name={attachmentField}
           accept="image/*,.pdf"
           multiple
+          disabled={sending}
           className="form-file"
-          onChange={(event) =>
+          onChange={(event) => {
             setFiles(Array.from(event.target.files ?? []).map((f) => f.name))
-          }
+            setStatus("idle")
+          }}
         />
         <small id="inspiration-helper">
           {files.length
@@ -165,15 +194,11 @@ export function ContactForm() {
         <button
           type="submit"
           className="btn-primary form-submit"
-          disabled={status === "sending"}
+          disabled={sending}
         >
-          {status === "sending" ? "Preparing email" : "Send inquiry"}
+          {sending ? "Sending…" : "Send inquiry"}
         </button>
-        <p aria-live="polite">
-          {status === "ready"
-            ? "Your email client is opening with the inquiry draft. Attach your inspiration files there."
-            : "Typical response window: two business days."}
-        </p>
+        <p role="status">{statusMessages[status]}</p>
       </div>
     </form>
   )
